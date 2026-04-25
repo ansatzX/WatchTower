@@ -1,0 +1,71 @@
+# Watchtower Configuration Template
+# Copy this file to config.toml and fill in your values.
+# All paths are relative to the working directory unless absolute.
+
+# ============================================================================
+# LLM API — required. Any OpenAI-compatible endpoint works.
+# ============================================================================
+[api]
+# Base URL for chat completions API
+# OpenAI:    https://api.openai.com/v1/chat/completions
+# Anthropic: https://api.anthropic.com/v1/messages  (requires compatible proxy)
+# Local:     http://localhost:8080/v1/chat/completions
+url = "https://api.openai.com/v1/chat/completions"
+
+# API key (or set WATCHTOWER_API_KEY environment variable)
+key = "sk-your-api-key-here"
+
+# Model name (gpt-4, gpt-4-turbo, gpt-3.5-turbo, claude-3-opus, etc.)
+model = "gpt-4"
+
+# ============================================================================
+# Embedding API — for vector search. Falls back to [api] if omitted.
+# ============================================================================
+[embedding]
+# Embedding endpoint (OpenAI-compatible)
+url = "https://api.openai.com/v1/embeddings"
+
+# Embedding API key (falls back to api.key if empty or commented out)
+# key = ""
+
+# Embedding model (text-embedding-3-small, text-embedding-ada-002, etc.)
+model = "text-embedding-3-small"
+
+# ============================================================================
+# Paths — knowledge base and prompts location
+# ============================================================================
+[paths]
+# Directory containing .md files for knowledge base search
+kb_dir = "./kb"
+
+# Directory containing prompt templates
+# (system.txt is loaded as the agent's system prompt)
+prompts_dir = "./config/prompts"
+
+# ============================================================================
+# MCP — Model Context Protocol for external tools. Optional.
+# ============================================================================
+[mcp]
+# Set to true to enable MCP external tools
+enabled = false
+
+# Example MCP server: echo (for testing)
+# Uncomment and adjust to add servers.
+
+# [[mcp.servers]]
+# cmd = "npx"
+# args = ["-y", "@modelcontextprotocol/server-echo"]
+
+# [[mcp.servers]]
+# cmd = "python"
+# args = ["-m", "your_mcp_server"]
+
+# ============================================================================
+# Security — safety limits (reserved for future use)
+# ============================================================================
+[security]
+# Restrict agent to read-only operations
+# read_only = true
+
+# Command timeout in milliseconds
+# timeout_ms = 5000
