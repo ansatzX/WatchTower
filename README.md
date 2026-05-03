@@ -20,7 +20,7 @@ AI-powered assistant for HPC cluster environments (Slurm).
 
 **Tools as plugins.** Built-in tools and MCP external tools share the same registration interface (`AgentTool` + handler function pointer). Adding a tool means writing one `.c` file and calling `agent_register_tool()`. No core code changes.
 
-**Libraries over hand-rolled where it matters.** TOML parsing delegates to `tomlc99`. Optional ripgrep accelerates file listing (replacing `find`) and keyword search pre-filtering (replacing `strcasestr` scans). curl, readline, and OpenSSL are compile-time options — disable any for a zero-dependency fallback.
+**Libraries over hand-rolled where it matters.** TOML parsing delegates to `tomlc99`; JSON handling uses `cJSON`; HTTP transport uses libcurl when `USE_CURL=ON`. Optional ripgrep accelerates file listing (replacing `find`) and keyword search pre-filtering (replacing `strcasestr` scans). readline and OpenSSL are compile-time options.
 
 **Separate data from code.** No cluster-specific names, hostnames, or credentials in source. All identity lives in `kb/` markdown and `config/`. The binary is generic across any Slurm cluster.
 
@@ -32,11 +32,13 @@ cmake .. -DUSE_CURL=ON -DUSE_READLINE=ON
 make -j$(nproc)
 ```
 
+CMake fetches `tomlc99` and `cJSON` during configure. With `USE_CURL=ON`, install the libcurl development package for your platform first.
+
 ### CMake Options
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `USE_CURL` | ON | Use curl for HTTP requests |
+| `USE_CURL` | ON | Use libcurl for HTTP requests |
 | `USE_OPENSSL` | ON | Use OpenSSL for HTTPS (alternative to curl) |
 | `USE_READLINE` | ON | Readline for interactive input |
 | `BUILD_STATIC` | OFF | Build static binary |
@@ -153,7 +155,6 @@ watchtower/
 │   ├── chat_history.c      # In-memory conversation history
 │   ├── mcp.c               # MCP client
 │   └── tools.c             # Legacy tool execution
-├── external/tomlc99/       # TOML parser
 ├── config/
 │   ├── config.toml         # User config
 │   └── prompts/system.txt  # System prompt (editable)

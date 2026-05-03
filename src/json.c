@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <cJSON.h>
 
 #define MAX_JSON_SIZE 262144
 #define MAX_STACK_DEPTH 128
@@ -58,10 +59,6 @@ static void json_context_reset(JsonContext* ctx) {
     }
 }
 
-static ContextValue json_context_current(JsonContext* ctx) {
-    return ctx->current;
-}
-
 // ============================================================================
 // Parser State Structure
 // ============================================================================
@@ -80,7 +77,7 @@ typedef struct {
 // ============================================================================
 // Forward Declarations
 // ============================================================================
-static void parser_init(JSONParser* p, const char* input, char* output, size_t out_len);
+static void parser_init(JSONParser* p, const char* input, char* output);
 static void skip_whitespace_and_comments(JSONParser* p);
 static char get_char_at(JSONParser* p, int offset);
 static char current_char(JSONParser* p);
@@ -97,7 +94,7 @@ static int parse_boolean_or_null(JSONParser* p);
 // ============================================================================
 // Helper Functions
 // ============================================================================
-static void parser_init(JSONParser* p, const char* input, char* output, size_t out_len) {
+static void parser_init(JSONParser* p, const char* input, char* output) {
     memset(p, 0, sizeof(JSONParser));
     p->input = input;
     p->len = strlen(input);
@@ -109,8 +106,9 @@ static void parser_init(JSONParser* p, const char* input, char* output, size_t o
 }
 
 static char get_char_at(JSONParser* p, int offset) {
+    if (offset < 0 && (size_t)(-offset) > p->index) return '\0';
     size_t pos = p->index + offset;
-    if (pos >= 0 && pos < p->len) {
+    if (pos < p->len) {
         return p->input[pos];
     }
     return '\0';
@@ -144,18 +142,6 @@ static int is_string_delimiter(char c) {
 
 static int is_opening_bracket(char c) {
     return c == '{' || c == '[';
-}
-
-static int is_closing_bracket(char c) {
-    return c == '}' || c == ']';
-}
-
-static char matching_bracket(char c) {
-    switch (c) {
-        case '{': return '}';
-        case '[': return ']';
-        default: return '\0';
-    }
 }
 
 static void skip_whitespace_and_comments(JSONParser* p) {
@@ -609,7 +595,7 @@ char* json_repair(const char* broken_json) {
 
     char* repaired = malloc_safe(MAX_JSON_SIZE);
     JSONParser parser;
-    parser_init(&parser, broken_json, repaired, MAX_JSON_SIZE);
+    parser_init(&parser, broken_json, repaired);
 
     skip_whitespace_and_comments(&parser);
 
@@ -691,16 +677,67 @@ char* json_repair(const char* broken_json) {
 
 void json_escape_string(const char* input, char* output, size_t max_len) {
     size_t i = 0, j = 0;
-    while (input[i] && j < max_len - 10) {
-        switch (input[i]) {
-            case '\"': output[j++] = '\\'; output[j++] = '\"'; break;
-            case '\\': output[j++] = '\\'; output[j++] = '\\'; break;
-            case '\n': output[j++] = '\\'; output[j++] = 'n'; break;
-            case '\r': output[j++] = '\\'; output[j++] = 'r'; break;
-            case '\t': output[j++] = '\\'; output[j++] = 't'; break;
-            default: output[j++] = input[i]; break;
+    const unsigned char* in = (const unsigned char*)input;
+
+    while (in[i] && j < max_len - 10) {
+        unsigned char c = in[i];
+
+        // Control characters (0x00-0x1F) and DEL (0x7F)
+        if (c <= 0x1F || c == 0x7F) {
+            switch (c) {
+                case '\n': output[j++] = '\\'; output[j++] = 'n'; break;
+                case '\r': output[j++] = '\\'; output[j++] = 'r'; break;
+                case '\t': output[j++] = '\\'; output[j++] = 't'; break;
+                default:  output[j++] = '?'; break;
+            }
+            i++;
+            continue;
         }
-        i++;
+
+        // ASCII printable (0x20-0x7E)
+        if (c <= 0x7E) {
+            switch (c) {
+                case '\"': output[j++] = '\\'; output[j++] = '\"'; break;
+                case '\\': output[j++] = '\\'; output[j++] = '\\'; break;
+                default:   output[j++] = (char)c; break;
+            }
+            i++;
+            continue;
+        }
+
+        // Multi-byte UTF-8 sequence
+        int seq_len;
+        if      (c >= 0xC2 && c <= 0xDF) seq_len = 2;
+        else if (c >= 0xE0 && c <= 0xEF) seq_len = 3;
+        else if (c >= 0xF0 && c <= 0xF4) seq_len = 4;
+        else { output[j++] = '?'; i++; continue; }
+
+        // Validate continuation bytes
+        int valid = 1;
+        for (int k = 1; k < seq_len; k++) {
+            if (in[i + k] == 0 || (in[i + k] & 0xC0) != 0x80) {
+                valid = 0; break;
+            }
+        }
+
+        // Reject overlong sequences and surrogates
+        if (valid && seq_len == 3) {
+            if (c == 0xE0 && in[i + 1] < 0xA0) valid = 0;
+            if (c == 0xED && in[i + 1] > 0x9F) valid = 0; // surrogates U+D800–U+DFFF
+        }
+        if (valid && seq_len == 4) {
+            if (c == 0xF0 && in[i + 1] < 0x90) valid = 0;
+            if (c == 0xF4 && in[i + 1] > 0x8F) valid = 0; // beyond U+10FFFF
+        }
+
+        if (valid) {
+            for (int k = 0; k < seq_len && j < max_len - 1; k++)
+                output[j++] = (char)in[i + k];
+            i += seq_len;
+        } else {
+            output[j++] = '?';
+            i++;
+        }
     }
     output[j] = '\0';
 }
@@ -780,167 +817,128 @@ void json_free(char* json) {
     free(json);
 }
 
+static char* cjson_print_take(cJSON* item, const char* fallback) {
+    if (!item) return strdup_safe(fallback ? fallback : "{}");
+    char* printed = cJSON_PrintUnformatted(item);
+    cJSON_Delete(item);
+    if (!printed) return strdup_safe(fallback ? fallback : "{}");
+    return printed;
+}
+
+static char* cjson_item_to_string(cJSON* item) {
+    if (!item || cJSON_IsNull(item)) return NULL;
+    if (cJSON_IsString(item)) {
+        return item->valuestring ? strdup_safe(item->valuestring) : NULL;
+    }
+    if (cJSON_IsNumber(item) || cJSON_IsBool(item)) {
+        char* printed = cJSON_PrintUnformatted(item);
+        if (!printed) return NULL;
+        char* result = strdup_safe(printed);
+        cJSON_free(printed);
+        return result;
+    }
+    return NULL;
+}
+
+static cJSON* cjson_parse_or_default_object(const char* json) {
+    cJSON* parsed = json && json[0] ? cJSON_Parse(json) : NULL;
+    if (parsed && cJSON_IsObject(parsed)) return parsed;
+    if (parsed) cJSON_Delete(parsed);
+    return cJSON_CreateObject();
+}
+
 char* json_build_message(const char* role, const char* content,
                          const char* tool_call_id) {
-    char* json = malloc_safe(MAX_JSON_SIZE);
-    char escaped[16384];
-    json_escape_string(content ? content : "", escaped, sizeof(escaped));
-
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "role", role ? role : "");
     if (tool_call_id) {
-        snprintf(json, MAX_JSON_SIZE,
-            "{\"role\":\"%s\",\"tool_call_id\":\"%s\",\"content\":\"%s\"}",
-            role, tool_call_id, escaped);
-    } else {
-        snprintf(json, MAX_JSON_SIZE,
-            "{\"role\":\"%s\",\"content\":\"%s\"}",
-            role, escaped);
+        cJSON_AddStringToObject(root, "tool_call_id", tool_call_id);
     }
-    return json;
+    cJSON_AddStringToObject(root, "content", content ? content : "");
+    return cjson_print_take(root, "{}");
 }
 
 char* json_build_assistant_tool_call_message(const ToolCall* calls, int count,
                                               const char* reasoning_content) {
-    char* json = malloc_safe(MAX_JSON_SIZE);
-    size_t offset = 0;
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "role", "assistant");
+    cJSON_AddNullToObject(root, "content");
 
-    offset += snprintf(json + offset, MAX_JSON_SIZE - offset,
-        "{\"role\":\"assistant\",\"content\":null");
-
-    // DeepSeek reasoning models require reasoning_content in tool-call turns
     if (reasoning_content && reasoning_content[0]) {
-        char esc_reason[16384];
-        json_escape_string(reasoning_content, esc_reason, sizeof(esc_reason));
-        offset += snprintf(json + offset, MAX_JSON_SIZE - offset,
-            ",\"reasoning_content\":\"%s\"", esc_reason);
+        cJSON_AddStringToObject(root, "reasoning_content", reasoning_content);
     }
 
-    offset += snprintf(json + offset, MAX_JSON_SIZE - offset, ",\"tool_calls\":[");
+    cJSON* tool_calls = cJSON_AddArrayToObject(root, "tool_calls");
+    for (int i = 0; calls && i < count; i++) {
+        cJSON* call = cJSON_CreateObject();
+        cJSON_AddStringToObject(call, "id", calls[i].id ? calls[i].id : "");
+        cJSON_AddStringToObject(call, "type", "function");
 
-    for (int i = 0; i < count; i++) {
-        if (i > 0) {
-            offset += snprintf(json + offset, MAX_JSON_SIZE - offset, ",");
-        }
-        char escaped_args[8192];
-        json_escape_string(calls[i].arguments ? calls[i].arguments : "",
-                           escaped_args, sizeof(escaped_args));
-        offset += snprintf(json + offset, MAX_JSON_SIZE - offset,
-            "{\"id\":\"%s\",\"type\":\"function\","
-            "\"function\":{\"name\":\"%s\",\"arguments\":\"%s\"}}",
-            calls[i].id, calls[i].name, escaped_args);
+        cJSON* fn = cJSON_AddObjectToObject(call, "function");
+        cJSON_AddStringToObject(fn, "name", calls[i].name ? calls[i].name : "");
+        cJSON_AddStringToObject(fn, "arguments",
+                                calls[i].arguments ? calls[i].arguments : "{}");
+
+        cJSON_AddItemToArray(tool_calls, call);
     }
 
-    offset += snprintf(json + offset, MAX_JSON_SIZE - offset, "]}");
-    return json;
+    return cjson_print_take(root, "{}");
 }
 
 char* json_build_tools_array(const AgentTool* tools, int count) {
-    char* json = malloc_safe(MAX_JSON_SIZE);
-    size_t offset = 0;
+    cJSON* arr = cJSON_CreateArray();
+    for (int i = 0; tools && i < count; i++) {
+        cJSON* wrapper = cJSON_CreateObject();
+        cJSON_AddStringToObject(wrapper, "type", "function");
 
-    offset += snprintf(json + offset, MAX_JSON_SIZE - offset, "[");
+        cJSON* fn = cJSON_AddObjectToObject(wrapper, "function");
+        cJSON_AddStringToObject(fn, "name", tools[i].name ? tools[i].name : "");
+        cJSON_AddStringToObject(fn, "description",
+                                tools[i].description ? tools[i].description : "");
 
-    for (int i = 0; i < count; i++) {
-        if (i > 0) {
-            offset += snprintf(json + offset, MAX_JSON_SIZE - offset, ",");
-        }
-        char escaped_desc[4096];
-        json_escape_string(tools[i].description, escaped_desc, sizeof(escaped_desc));
-
-        offset += snprintf(json + offset, MAX_JSON_SIZE - offset,
-            "{\"type\":\"function\",\"function\":{"
-            "\"name\":\"%s\","
-            "\"description\":\"%s\","
-            "\"parameters\":%s"
-            "}}",
-            tools[i].name, escaped_desc,
-            tools[i].parameters_json ? tools[i].parameters_json
-                : "{\"type\":\"object\",\"properties\":{},\"required\":[]}");
+        cJSON* params = cjson_parse_or_default_object(tools[i].parameters_json);
+        cJSON_AddItemToObject(fn, "parameters", params);
+        cJSON_AddItemToArray(arr, wrapper);
     }
-
-    offset += snprintf(json + offset, MAX_JSON_SIZE - offset, "]");
-    return json;
+    return cjson_print_take(arr, "[]");
 }
 
 char* json_build_agent_request(const char* model, const char** message_jsons,
                                int msg_count, const char* tools_json) {
-    char* json = malloc_safe(MAX_JSON_SIZE);
-    size_t offset = 0;
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "model", model ? model : "");
 
-    offset += snprintf(json + offset, MAX_JSON_SIZE - offset,
-        "{\"model\":\"%s\",\"messages\":[", model);
-
-    for (int i = 0; i < msg_count; i++) {
-        if (i > 0) {
-            offset += snprintf(json + offset, MAX_JSON_SIZE - offset, ",");
-        }
-        size_t msg_len = strlen(message_jsons[i]);
-        if (offset + msg_len < (size_t)MAX_JSON_SIZE - 100) {
-            memcpy(json + offset, message_jsons[i], msg_len);
-            offset += msg_len;
+    cJSON* messages = cJSON_AddArrayToObject(root, "messages");
+    for (int i = 0; message_jsons && i < msg_count; i++) {
+        cJSON* msg = cJSON_Parse(message_jsons[i]);
+        if (msg && cJSON_IsObject(msg)) {
+            cJSON_AddItemToArray(messages, msg);
+        } else if (msg) {
+            cJSON_Delete(msg);
         }
     }
 
-    offset += snprintf(json + offset, MAX_JSON_SIZE - offset, "]");
-
-    if (tools_json) {
-        offset += snprintf(json + offset, MAX_JSON_SIZE - offset,
-            ",\"tools\":%s", tools_json);
+    if (tools_json && tools_json[0]) {
+        cJSON* tools = cJSON_Parse(tools_json);
+        if (tools && cJSON_IsArray(tools)) {
+            cJSON_AddItemToObject(root, "tools", tools);
+        } else if (tools) {
+            cJSON_Delete(tools);
+        }
     }
 
-    offset += snprintf(json + offset, MAX_JSON_SIZE - offset, "}");
-    return json;
+    return cjson_print_take(root, "{}");
 }
 
 char* extract_string_value(const char* json, const char* key) {
-    char search[256];
-    snprintf(search, sizeof(search), "\"%s\":", key);
-    const char* pos = strstr(json, search);
-    if (!pos) return NULL;
-    pos += strlen(search);
+    if (!json || !key) return NULL;
 
-    // Skip whitespace
-    while (*pos && isspace(*pos)) pos++;
+    cJSON* root = cJSON_Parse(json);
+    if (!root) return NULL;
 
-    // Check for null
-    if (*pos == 'n' && strncmp(pos, "null", 4) == 0) return NULL;
-
-    // Must be a string
-    if (*pos != '"') return NULL;
-    pos++;
-
-    // Find end of string, handling escapes
-    size_t len = 0;
-    const char* end = pos;
-    while (*end) {
-        if (*end == '"') break;
-        if (*end == '\\' && *(end+1)) {
-            end++;
-        }
-        end++;
-        len++;
-    }
-
-    if (*end != '"') return NULL;
-
-    // Allocate and copy
-    char* result = malloc_safe(len + 1);
-    size_t i = 0;
-    const char* p = pos;
-    while (i < len && *p) {
-        if (*p == '\\' && *(p+1)) {
-            p++;
-            switch (*p) {
-                case 'n': result[i++] = '\n'; break;
-                case 'r': result[i++] = '\r'; break;
-                case 't': result[i++] = '\t'; break;
-                default: result[i++] = *p; break;
-            }
-        } else {
-            result[i++] = *p;
-        }
-        p++;
-    }
-    result[i] = '\0';
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(root, key);
+    char* result = cjson_item_to_string(item);
+    cJSON_Delete(root);
     return result;
 }
 
@@ -954,64 +952,74 @@ int json_parse_agent_response(const char* response, char** content_out,
 
     if (!response) return -1;
 
-    // Parse the response: extract content, reasoning_content, and tool_calls
-    const char* choices = strstr(response, "\"choices\"");
-    if (!choices) return -1;
-    const char* message = strstr(choices, "\"message\"");
-    if (!message) return -1;
+    cJSON* root = cJSON_Parse(response);
+    if (!root) return -1;
 
-    // Extract content (may be empty for reasoning models)
-    *content_out = extract_string_value(message, "content");
-    if (!*content_out || !(*content_out)[0]) {
-        // Fallback: DeepSeek reasoning models put thinking in reasoning_content
-        free(*content_out);
-        *content_out = extract_string_value(message, "reasoning_content");
+    cJSON* choices = cJSON_GetObjectItemCaseSensitive(root, "choices");
+    if (!cJSON_IsArray(choices) || cJSON_GetArraySize(choices) == 0) {
+        cJSON_Delete(root);
+        return -1;
     }
 
-    // Check for tool_calls
-    const char* tool_calls_tag = strstr(message, "\"tool_calls\"");
-    if (tool_calls_tag) {
-        const char* arr_start = strchr(tool_calls_tag, '[');
-        if (!arr_start) return -1;
+    cJSON* first = cJSON_GetArrayItem(choices, 0);
+    cJSON* message = cJSON_GetObjectItemCaseSensitive(first, "message");
+    if (!cJSON_IsObject(message)) {
+        cJSON_Delete(root);
+        return -1;
+    }
 
-        // Count tool calls by counting "id" occurrences
-        int count = 0;
-        const char* p = arr_start;
-        while ((p = strstr(p, "\"id\"")) != NULL) { count++; p++; }
+    *content_out = cjson_item_to_string(
+        cJSON_GetObjectItemCaseSensitive(message, "content"));
+    if (!*content_out || !(*content_out)[0]) {
+        free(*content_out);
+        *content_out = cjson_item_to_string(
+            cJSON_GetObjectItemCaseSensitive(message, "reasoning_content"));
+    }
 
-        if (count == 0) return -1;
-        ToolCall* calls = (ToolCall*)malloc_safe(count * sizeof(ToolCall));
+    cJSON* tool_calls_json = cJSON_GetObjectItemCaseSensitive(message, "tool_calls");
+    if (cJSON_IsArray(tool_calls_json) && cJSON_GetArraySize(tool_calls_json) > 0) {
+        int count = cJSON_GetArraySize(tool_calls_json);
+        ToolCall* calls = (ToolCall*)malloc_safe((size_t)count * sizeof(ToolCall));
+        memset(calls, 0, (size_t)count * sizeof(ToolCall));
 
-        p = arr_start;
         for (int i = 0; i < count; i++) {
-            const char* id_pos = strstr(p, "\"id\"");
-            if (!id_pos) break;
-            calls[i].id = extract_string_value(id_pos, "id");
-            const char* func = strstr(id_pos, "\"function\"");
-            if (func) {
-                calls[i].name = extract_string_value(func, "name");
-                calls[i].arguments = extract_string_value(func, "arguments");
-            } else {
-                calls[i].name = NULL;
-                calls[i].arguments = NULL;
+            cJSON* call = cJSON_GetArrayItem(tool_calls_json, i);
+            cJSON* fn = cJSON_GetObjectItemCaseSensitive(call, "function");
+
+            calls[i].id = cjson_item_to_string(
+                cJSON_GetObjectItemCaseSensitive(call, "id"));
+            if (!calls[i].id) {
+                char id[32];
+                snprintf(id, sizeof(id), "call_%d", i);
+                calls[i].id = strdup_safe(id);
             }
-            // Advance to next tool call: find "," between "}" and next "{"id"
-            p = strstr(id_pos + 1, "},{\"id\"");
-            if (p) p += 2;  // skip "}," to point at "{"
-            else break;
+
+            calls[i].name = cjson_item_to_string(
+                cJSON_GetObjectItemCaseSensitive(fn, "name"));
+            if (!calls[i].name) calls[i].name = strdup_safe("");
+
+            cJSON* args = cJSON_GetObjectItemCaseSensitive(fn, "arguments");
+            if (cJSON_IsString(args)) {
+                calls[i].arguments = strdup_safe(args->valuestring ? args->valuestring : "{}");
+            } else if (args) {
+                char* printed = cJSON_PrintUnformatted(args);
+                calls[i].arguments = printed ? strdup_safe(printed) : strdup_safe("{}");
+                if (printed) cJSON_free(printed);
+            } else {
+                calls[i].arguments = strdup_safe("{}");
+            }
         }
 
         *tool_calls_out = calls;
         *call_count_out = count;
-        // Pass reasoning_content to builder (required by DeepSeek thinking mode)
-        char* reasoning = extract_string_value(message, "reasoning_content");
+        char* reasoning = cjson_item_to_string(
+            cJSON_GetObjectItemCaseSensitive(message, "reasoning_content"));
         *raw_assistant_msg_out = json_build_assistant_tool_call_message(
             calls, count, reasoning);
         free(reasoning);
-        return 0;
     }
 
-    // No tool_calls — content already extracted above
+    cJSON_Delete(root);
     return 0;
 }
 

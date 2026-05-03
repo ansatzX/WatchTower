@@ -216,6 +216,11 @@ char* read_file_json(const char* path, int offset, int limit) {
     if (!path || !path[0])
         return build_error("", "path required", "invalid_input");
 
+    struct stat input_st;
+    if (lstat(path, &input_st) == 0 && S_ISLNK(input_st.st_mode)) {
+        return build_error(path, "symlinks are not followed", "invalid_input");
+    }
+
     // Security: normalize path with realpath (like Codex AbsolutePathBuf)
     char* normalized = realpath(path, NULL);
     if (!normalized)

@@ -3,6 +3,16 @@
 
 #include <stddef.h>
 #include <stdbool.h>
+#include <signal.h>
+#include <limits.h>
+
+// PATH_MAX is POSIX, not ISO C11. On Linux it is always 4096.
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+// Signal flag for graceful interrupt (set by SIGINT handler in main.c)
+extern volatile sig_atomic_t keep_running;
 
 /**
  * @file watchtower.h
@@ -100,8 +110,24 @@ void prompt_free(char* prompt);
 char* md_render(const char* markdown);
 void md_render_free(char* rendered);
 
+typedef struct MdStreamRenderer MdStreamRenderer;
+MdStreamRenderer* md_stream_renderer_new(void);
+char* md_stream_renderer_feed(MdStreamRenderer* r, const char* chunk);
+char* md_stream_renderer_flush(MdStreamRenderer* r);
+void md_stream_renderer_free(MdStreamRenderer* r);
+
 // ============ Pager ============
 void pager_display(const char* text);
+
+typedef struct PagerStream PagerStream;
+PagerStream* pager_stream_open(void);
+void pager_stream_write(PagerStream* ps, const char* text);
+void pager_stream_close(PagerStream* ps);
+
+// ============ HTTP ============
+typedef void (*HttpSseCallback)(const char* delta, void* user_data);
+char* http_post_sse(const char* url, const char* headers[], const char* body,
+                    size_t body_len, HttpSseCallback on_delta, void* user_data);
 
 // ============ Chat History ============
 void chat_history_add(const char* role, const char* content);
@@ -209,7 +235,10 @@ void agent_register_tool(const char* name, const char* description,
 void agent_register_mcp_tool(const char* name, const char* description,
                              const char* parameters_json, int server_idx,
                              const char* mcp_tool_name);
+typedef void (*AgentChunkCallback)(const char* chunk, void* user_data);
 char* agent_run(const char* user_input);
+char* agent_run_stream(const char* user_input, AgentChunkCallback on_chunk,
+                       void* user_data);
 void agent_free(void);
 
 // ============ Utilities ============

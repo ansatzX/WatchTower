@@ -1,0 +1,66 @@
+*watchtower.txt*  Watchtower HPC Assistant Vim Plugin
+
+Author:  Watchtower Team
+License: MIT
+
+==============================================================================
+CONTENTS                                            *watchtower-contents*
+
+  1. Introduction ........................ |watchtower-introduction|
+  2. Installation ........................ |watchtower-installation|
+  3. Commands ............................ |watchtower-commands|
+  4. Configuration ....................... |watchtower-configuration|
+
+==============================================================================
+1. INTRODUCTION                                 *watchtower-introduction*
+
+Watchtower is an AI-powered HPC assistant. This Vim9 plugin lets you send
+the current buffer (typically a Slurm job script) to the watchtower CLI for
+instant analysis.
+
+Results are shown in a split window with Markdown syntax highlighting.
+
+==============================================================================
+2. INSTALLATION                                 *watchtower-installation*
+
+vim-plug~
+>
+  Plug 'yourname/watchtower', { 'rtp': 'vim', 'on': ['Watchtower', 'WatchtowerCheck'] }
+<
+The `rtp` option is required because plugin files live in the `vim/`
+subdirectory of the repository.
+
+The `on` option enables on-demand loading: the plugin is only loaded when
+you run `:watchtower` or `:watchtowercheck`.
+
+Requirements~
+- Vim 9.0+ (vim9script)
+- `watchtower` binary in `$PATH`
+
+==============================================================================
+3. COMMANDS                                         *watchtower-commands*
+
+                                                                *:Watchtower*
+:Watchtower [prompt]
+    Save the current buffer to a temp file, pipe it to the watchtower CLI
+    with the given prompt, and show the AI response in a bottom split.
+    If [prompt] is omitted, defaults to:
+      "检查这个 Slurm 作业配置"
+
+                                                        *:WatchtowerCheck*
+:WatchtowerCheck
+    Shortcut for `:Watchtower` with the default Slurm-check prompt.
+
+Result Window~
+- Press `q` to close the result split.
+- Markdown syntax is highlighted (headers, bold, code blocks, lists).
+- Cursor returns to the original window.
+
+==============================================================================
+4. CONFIGURATION                               *watchtower-configuration*
+
+No Vim-level configuration is required. Ensure your watchtower CLI is
+properly configured (API key, model, etc.) via its config file.
+
+==============================================================================
+vim:tw=78:ts=8:noet:ft=help:norl:

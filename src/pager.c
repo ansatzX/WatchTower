@@ -7,6 +7,7 @@
  * printf for short output.
  */
 
+#include "watchtower.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,4 +52,27 @@ void pager_display(const char* text) {
 
     fputs(text, less);
     pclose(less);
+}
+
+// ============================================================
+// Progressive / streaming pager
+// ============================================================
+
+struct PagerStream {
+    char _; // placeholder (streaming writes directly to stdout)
+};
+
+PagerStream* pager_stream_open(void) {
+    return (PagerStream*)malloc_safe(sizeof(PagerStream));
+}
+
+void pager_stream_write(PagerStream* ps, const char* text) {
+    (void)ps;
+    if (!text || !text[0]) return;
+    printf("%s", text);
+    fflush(stdout);
+}
+
+void pager_stream_close(PagerStream* ps) {
+    free(ps);
 }

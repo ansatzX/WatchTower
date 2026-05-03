@@ -5,6 +5,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <limits.h>
 #include <math.h>
 
 #define MAX_DOCS 256

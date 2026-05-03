@@ -42,11 +42,6 @@ static int is_stopword(const char* token) {
     return 0;
 }
 
-// Check if a byte is the start of a UTF-8 multi-byte sequence
-static int is_utf8_start(unsigned char c) {
-    return (c & 0xC0) != 0x80;
-}
-
 // Get the length of a UTF-8 character in bytes
 static int utf8_char_len(unsigned char c) {
     if ((c & 0x80) == 0) return 1;

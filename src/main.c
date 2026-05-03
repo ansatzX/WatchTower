@@ -60,7 +60,27 @@ static char* read_stdin(void) {
 #define COLOR_BOLD    "\033[1m"
 #define COLOR_DIM     "\033[2m"
 
-static volatile sig_atomic_t keep_running = 1;
+volatile sig_atomic_t keep_running = 1;
+
+// State bundle for streaming agent output through pager + md_renderer
+typedef struct {
+    PagerStream*       ps;
+    MdStreamRenderer*  mr;
+    int                header_printed;
+} StreamCtx;
+
+static void stream_on_chunk(const char* chunk, void* user_data) {
+    StreamCtx* ctx = (StreamCtx*)user_data;
+    char* rendered = md_stream_renderer_feed(ctx->mr, chunk);
+    if (rendered) {
+        if (!ctx->header_printed) {
+            pager_stream_write(ctx->ps, COLOR_BOLD COLOR_GREEN "assistant" COLOR_RESET "\n");
+            ctx->header_printed = 1;
+        }
+        pager_stream_write(ctx->ps, rendered);
+        free(rendered);
+    }
+}
 
 static void handle_sigint(int sig) {
     (void)sig;
@@ -353,37 +373,39 @@ int main(int argc, char* argv[]) {
                 printf(COLOR_RED "Unknown command:" COLOR_RESET " %s\n", line);
                 printf("Type " COLOR_CYAN "/help" COLOR_RESET " for available commands.\n");
             } else {
-                // Chat mode
+                // Chat mode with streaming
                 chat_history_add("user", line);
 
-                char* response = agent_run(line);
-                if (response && response[0]) {
-                    // Render markdown
-                    char* rendered = md_render(response);
+                StreamCtx ctx;
+                ctx.ps = pager_stream_open();
+                ctx.mr = md_stream_renderer_new();
+                ctx.header_printed = 0;
 
-                    // Store in history (raw markdown, not rendered)
+                // Header is deferred — stream_on_chunk prints it on first output
+                char* response = agent_run_stream(line, stream_on_chunk, &ctx);
+
+                int has_response = response && response[0];
+                if (has_response) {
+                    char* remaining = md_stream_renderer_flush(ctx.mr);
+                    if (remaining) {
+                        if (!ctx.header_printed) {
+                            pager_stream_write(ctx.ps, COLOR_BOLD COLOR_GREEN "assistant" COLOR_RESET "\n");
+                            ctx.header_printed = 1;
+                        }
+                        pager_stream_write(ctx.ps, remaining);
+                        free(remaining);
+                    }
                     chat_history_add("assistant", response);
-
-                    // Build output with header
-                    char* header = COLOR_BOLD COLOR_GREEN "assistant" COLOR_RESET "\n";
-                    size_t header_len = strlen(header);
-                    size_t rendered_len = strlen(rendered);
-                    size_t total = header_len + rendered_len + 4;
-
-                    char* output = malloc_safe(total);
-                    snprintf(output, total, "%s%s\n\n", header, rendered);
-
-                    // Display with pager (auto-scrolls if long)
-                    pager_display(output);
-
-                    free(output);
-                    md_render_free(rendered);
                     free(response);
-                } else {
+                } else if (response) {
                     free(response);
-                    printf(COLOR_RED "Sorry, I couldn't get a response. "
-                           "The API may have returned an empty reply.\n\n" COLOR_RESET);
                 }
+                if (!ctx.header_printed && !has_response) {
+                    printf(COLOR_RED "Sorry, I couldn't get a response.\n\n" COLOR_RESET);
+                }
+
+                md_stream_renderer_free(ctx.mr);
+                pager_stream_close(ctx.ps);
             }
         }
 

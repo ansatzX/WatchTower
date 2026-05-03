@@ -18,6 +18,7 @@
 #include <math.h>
 #include <dirent.h>
 #include <stdint.h>
+#include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -280,7 +281,7 @@ static size_t find_break_point(const char* text, size_t max_len, size_t remainin
 }
 
 // Write a single chunk to the index file
-static void write_chunk(FILE* out, const char* text, const char* source, int dim) {
+static void write_chunk(FILE* out, const char* text, const char* source) {
     uint32_t text_len = (uint32_t)strlen(text);
     uint32_t source_len = (uint32_t)strlen(source);
 
@@ -415,7 +416,7 @@ static void load_old_vecdb(const char* index_path, int dim) {
         }
 
         float* vec = (float*)malloc_safe(dim * sizeof(float));
-        if (fread(vec, sizeof(float), dim, fp) != dim) {
+        if (fread(vec, sizeof(float), dim, fp) != (size_t)dim) {
             free(text); free(source); free(vec); break;
         }
 
@@ -474,7 +475,7 @@ static int copy_source_chunks(FILE* out, const char* source, int dim) {
         if (strcmp(old_sources[i].source, source) == 0) {
             for (int j = 0; j < old_sources[i].chunk_count; j++) {
                 write_chunk(out, old_sources[i].chunks[j].text,
-                           old_sources[i].chunks[j].source, dim);
+                           old_sources[i].chunks[j].source);
                 fwrite(old_sources[i].chunks[j].vec, sizeof(float), dim, out);
             }
             return old_sources[i].chunk_count;
@@ -487,7 +488,6 @@ static int write_meta(const char* meta_path, FileMeta* entries, int count) {
     FILE* fp = fopen(meta_path, "wb");
     if (!fp) return -1;
 
-    uint32_t magic_len = 4;
     fwrite(META_MAGIC, 1, 4, fp);
     uint32_t version = META_VERSION;
     fwrite(&version, sizeof(uint32_t), 1, fp);
@@ -529,7 +529,8 @@ static void write_chunk_bytes(FILE* out, const char* text, const char* source,
     fwrite(vec_data, sizeof(float), dim, out);
 }
 
-static int index_file(const char* filepath, const char* filename, FILE* out, int dim, int* count) {
+static int index_file(const char* filepath, const char* filename, FILE* out, int dim, int* count,
+                      int* consecutive_failures) {
     char* content = read_full_file(filepath);
     if (!content) return 0;
 
@@ -569,6 +570,10 @@ static int index_file(const char* filepath, const char* filename, FILE* out, int
                         write_chunk_bytes(out, chunk, source, dim, vec->data);
                         (*count)++;
                         file_chunks++;
+                        *consecutive_failures = 0;
+                    } else {
+                        (*consecutive_failures)++;
+                        if (*consecutive_failures >= 5 || !keep_running) { free(chunk); free(content); return file_chunks; }
                     }
                     vec_free(vec);
                 }
@@ -611,6 +616,12 @@ static int index_file(const char* filepath, const char* filename, FILE* out, int
                     write_chunk_bytes(out, chunk, source, dim, vec->data);
                     (*count)++;
                     file_chunks++;
+                    *consecutive_failures = 0;
+                } else {
+                    (*consecutive_failures)++;
+                    if (*consecutive_failures >= 5 || !keep_running) {
+                        free(chunk); free(content); return file_chunks;
+                    }
                 }
                 if (vec) vec_free(vec);
             }
@@ -638,19 +649,24 @@ static int index_file(const char* filepath, const char* filename, FILE* out, int
 }
 
 static void index_dir_incremental(const char* dirpath, FILE* out, int dim, int* count,
-                                   FileMeta** new_meta, int* new_meta_count, int* new_meta_cap) {
+                                   FileMeta** new_meta, int* new_meta_count, int* new_meta_cap,
+                                   int* consecutive_failures) {
+    if (!keep_running) return;
     DIR* dir = opendir(dirpath);
     if (!dir) return;
 
     struct dirent* entry;
     while ((entry = readdir(dir)) != NULL) {
+        if (!keep_running) { closedir(dir); return; }
+        if (*consecutive_failures >= 5) { closedir(dir); return; }
         if (entry->d_name[0] == '.') continue;
 
         char fullpath[MAX_PATH_LEN];
         snprintf(fullpath, sizeof(fullpath), "%s/%s", dirpath, entry->d_name);
 
         if (entry->d_type == DT_DIR) {
-            index_dir_incremental(fullpath, out, dim, count, new_meta, new_meta_count, new_meta_cap);
+            index_dir_incremental(fullpath, out, dim, count, new_meta, new_meta_count,
+                                  new_meta_cap, consecutive_failures);
         } else if (entry->d_type == DT_REG && is_indexable_file(entry->d_name)) {
             struct stat st;
             if (stat(fullpath, &st) != 0) continue;
@@ -672,13 +688,15 @@ static void index_dir_incremental(const char* dirpath, FILE* out, int dim, int* 
                 if (copied == 0) {
                     // Old index didn't have chunks for this file, re-index
                     fprintf(stderr, "[Index] No old chunks for %s, re-indexing...\n", entry->d_name);
-                    int fc = index_file(fullpath, entry->d_name, out, dim, count);
+                    int fc = index_file(fullpath, entry->d_name, out, dim, count,
+                                        consecutive_failures);
                     fprintf(stderr, "[Index]   -> %d chunks\n", fc);
                 }
             } else {
                 // Re-index
                 fprintf(stderr, "[Index] Processing %s...\n", entry->d_name);
-                int fc = index_file(fullpath, entry->d_name, out, dim, count);
+                int fc = index_file(fullpath, entry->d_name, out, dim, count,
+                                    consecutive_failures);
                 fprintf(stderr, "[Index]   -> %d chunks\n", fc);
             }
         }
@@ -733,8 +751,21 @@ int vec_db_build_index(const char* kb_path) {
     FileMeta* new_meta = NULL;
     int new_meta_count = 0;
     int new_meta_cap = 0;
+    int consecutive_failures = 0;
 
-    index_dir_incremental(kb_path, out, dim, &count, &new_meta, &new_meta_count, &new_meta_cap);
+    index_dir_incremental(kb_path, out, dim, &count, &new_meta, &new_meta_count, &new_meta_cap,
+                          &consecutive_failures);
+
+    if (!keep_running) {
+        fprintf(stderr, "Vector DB: Build interrupted.\n");
+        fclose(out);
+        unlink(tmp_path);
+        for (int i = 0; i < new_meta_count; i++) free(new_meta[i].path);
+        free(new_meta);
+        free_meta();
+        free_old_sources();
+        return -1;
+    }
 
     fseek(out, 12, SEEK_SET); // Skip magic + version, seek to count
     count32 = (uint32_t)count;
@@ -744,10 +775,12 @@ int vec_db_build_index(const char* kb_path) {
     rename(tmp_path, index_path);
 
     // Write new meta
-    char meta_tmp[MAX_PATH_LEN];
-    snprintf(meta_tmp, sizeof(meta_tmp), "%s.tmp", meta_path);
+    size_t meta_tmp_len = strlen(meta_path) + 5;
+    char* meta_tmp = malloc_safe(meta_tmp_len);
+    snprintf(meta_tmp, meta_tmp_len, "%s.tmp", meta_path);
     write_meta(meta_tmp, new_meta, new_meta_count);
     rename(meta_tmp, meta_path);
+    free(meta_tmp);
 
     // Cleanup
     for (int i = 0; i < new_meta_count; i++) {

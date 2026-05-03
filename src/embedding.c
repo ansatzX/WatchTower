@@ -3,65 +3,45 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <cJSON.h>
 
 #define MAX_RETRIES 3
 #define RETRY_BASE_MS 1000
+#define MAX_EMBED_INPUT 512  // chars; longer inputs crash some embedding backends
 
-// Simple JSON parsing for embedding response
 static float* parse_embedding_response(const char* json, int* dim) {
     if (!json || !dim) return NULL;
 
-    // Look for "embedding": [ ... ]
-    const char* emb_tag = "\"embedding\":[";
-    const char* start = strstr(json, emb_tag);
-    if (!start) {
-        // Also try "data": [{"embedding": ...}]
-        const char* data_tag = "\"data\":[";
-        start = strstr(json, data_tag);
-        if (start) {
-            start = strstr(start, emb_tag);
-        }
+    cJSON* root = cJSON_Parse(json);
+    if (!root) return NULL;
+
+    cJSON* embedding = NULL;
+    cJSON* data = cJSON_GetObjectItemCaseSensitive(root, "data");
+    if (cJSON_IsArray(data) && cJSON_GetArraySize(data) > 0) {
+        cJSON* first = cJSON_GetArrayItem(data, 0);
+        embedding = cJSON_GetObjectItemCaseSensitive(first, "embedding");
+    } else {
+        embedding = cJSON_GetObjectItemCaseSensitive(root, "embedding");
     }
 
-    if (!start) return NULL;
-    start += strlen(emb_tag);
-
-    // Count floats
-    int count = 0;
-    int in_number = 0;
-    for (const char* p = start; *p && *p != ']'; p++) {
-        if (*p == ',' || *p == ']') {
-            if (in_number) {
-                count++;
-                in_number = 0;
-            }
-        } else if (*p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') {
-            in_number = 1;
-        }
-    }
-    if (in_number) count++;
-
-    if (count == 0) return NULL;
-
-    float* vec = (float*)malloc_safe(count * sizeof(float));
-    int idx = 0;
-
-    // Parse floats
-    char* copy = strdup_safe(start);
-    char* p = copy;
-
-    // Skip to end
-    char* end_bracket = strchr(copy, ']');
-    if (end_bracket) *end_bracket = '\0';
-
-    // Tokenize by commas
-    char* token = strtok(copy, ", \t\n\r");
-    while (token && idx < count) {
-        vec[idx++] = atof(token);
-        token = strtok(NULL, ", \t\n\r");
+    if (!cJSON_IsArray(embedding)) {
+        cJSON_Delete(root);
+        return NULL;
     }
 
-    free(copy);
+    int count = cJSON_GetArraySize(embedding);
+    if (count <= 0) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+
+    float* vec = (float*)malloc_safe((size_t)count * sizeof(float));
+    for (int i = 0; i < count; i++) {
+        cJSON* value = cJSON_GetArrayItem(embedding, i);
+        vec[i] = cJSON_IsNumber(value) ? (float)value->valuedouble : 0.0f;
+    }
+
+    cJSON_Delete(root);
     *dim = count;
     return vec;
 }
@@ -103,12 +83,19 @@ Vector* embedding_create(const char* text) {
         emb_model = "text-embedding-3-small";  // default model
     }
 
+    // Truncate long input to avoid crashing GPU backends (e.g. llama.cpp Vulkan)
+    char trunc_text[MAX_EMBED_INPUT + 1];
+    size_t tlen = strlen(text);
+    if (tlen > MAX_EMBED_INPUT) {
+        memcpy(trunc_text, text, MAX_EMBED_INPUT);
+        trunc_text[MAX_EMBED_INPUT] = '\0';
+        text = trunc_text;
+    }
+
     // Build JSON request
     char escaped_text[8192];
     json_escape_string(text, escaped_text, sizeof(escaped_text));
-
-    // Check if escaped text fits in our buffer
-    size_t need = strlen(escaped_text) + 64;
+    size_t need = strlen(emb_model) + strlen(escaped_text) + 64;
     if (need > 32768) {
         fprintf(stderr, "Embedding: Input too long (%zu chars after escaping)\n", strlen(escaped_text));
         return NULL;
@@ -132,6 +119,12 @@ Vector* embedding_create(const char* text) {
 
     // Retry loop with exponential backoff
     for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
+        // Allow Ctrl+C to interrupt embedding
+        if (!keep_running) {
+            fprintf(stderr, "Embedding: Interrupted by signal\n");
+            free(request);
+            return NULL;
+        }
         if (attempt > 0) {
             int delay_ms = RETRY_BASE_MS * (1 << (attempt - 1));
             fprintf(stderr, "Embedding: Retry %d/%d after %dms...\n", attempt, MAX_RETRIES - 1, delay_ms);

@@ -153,8 +153,24 @@ int config_load(const char* filepath) {
 const char* config_get(const char* key) {
     for (int i = 0; i < config_count; i++) {
         if (strcmp(config_entries[i].key, key) == 0) {
+            if (strcmp(key, "api.key") == 0 &&
+                (!config_entries[i].value || !config_entries[i].value[0] ||
+                 strcmp(config_entries[i].value, "sk-your-api-key-here") == 0 ||
+                 strcmp(config_entries[i].value, "your-api-key-here") == 0)) {
+                const char* env_key = getenv("WATCHTOWER_API_KEY");
+                if (env_key && env_key[0]) return env_key;
+                if (config_entries[i].value &&
+                    (strcmp(config_entries[i].value, "sk-your-api-key-here") == 0 ||
+                     strcmp(config_entries[i].value, "your-api-key-here") == 0)) {
+                    return NULL;
+                }
+            }
             return config_entries[i].value;
         }
+    }
+    if (strcmp(key, "api.key") == 0) {
+        const char* env_key = getenv("WATCHTOWER_API_KEY");
+        if (env_key && env_key[0]) return env_key;
     }
     return NULL;
 }

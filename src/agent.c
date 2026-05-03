@@ -352,6 +352,11 @@ static char* dispatch_tool(AgentTool* tool, const char* args_json) {
 }
 
 char* agent_run(const char* user_input) {
+    return agent_run_stream(user_input, NULL, NULL);
+}
+
+char* agent_run_stream(const char* user_input, AgentChunkCallback on_chunk,
+                       void* user_data) {
     const char* api_url = config_get("api.url");
     const char* api_model = config_get("api.model");
     const char* api_key = config_get("api.key");
@@ -402,31 +407,71 @@ char* agent_run(const char* user_input) {
 
     agent_log_open("agent_trace.jsonl");
 
+    int use_stream = (on_chunk != NULL);
+
     for (int iter = 0; iter < MAX_AGENT_ITERATIONS; iter++) {
         char* request = json_build_agent_request(
             api_model, (const char**)msg_jsons, msg_count, tools_json);
+
+        // If streaming, create a copy with "stream":true injected.
+        // Keep the original request for tool_calls fallback.
+        char* stream_request = NULL;
+        if (use_stream) {
+            size_t rlen = strlen(request);
+            stream_request = malloc_safe(rlen + 32);
+            memcpy(stream_request, request, rlen - 1);
+            strcpy(stream_request + rlen - 1, ",\"stream\":true}");
+        }
 
         fprintf(stderr, "[Agent] Iteration %d, sending %d messages...\n",
                 iter + 1, msg_count);
 
         // Log request
         {
-            char* esc_req = jsonl_escape(request, 8192);
+            const char* log_req = use_stream ? stream_request : request;
+            char* esc_req = jsonl_escape(log_req, 8192);
             char buf[8448];
             snprintf(buf, sizeof(buf), "\"request\":%s", esc_req);
             agent_log_write("request", iter, buf);
             free(esc_req);
         }
 
-        char* response = http_post(api_url, headers, request, strlen(request));
+        char* response = NULL;
+        int streamed = 0;
+
+        if (use_stream) {
+            response = http_post_sse(api_url, headers, stream_request, strlen(stream_request),
+                                     on_chunk, user_data);
+            if (response) {
+                streamed = 1;
+            }
+        }
+
+        if (!streamed) {
+            response = http_post(api_url, headers, request, strlen(request));
+        }
+        free(stream_request);
         json_free(request);
 
         if (!response) {
             agent_log_write("error", iter, "\"error\":\"http_post returned NULL\"");
-            final_answer = strdup_safe("Error: API request failed.");
+            if (!streamed) {
+                final_answer = strdup_safe("Error: API request failed.");
+            } else {
+                // already streamed some text — keep what we got
+                final_answer = strdup_safe("");
+            }
             break;
         }
 
+        if (streamed) {
+            // Streaming mode: text was already streamed, this is the final answer
+            agent_log_write("answer", -1, NULL);
+            final_answer = response; // response is the accumulated text
+            break;
+        }
+
+        // Non-streaming path: parse response as usual
         // Log response
         {
             char* esc_resp = jsonl_escape(response, 8192);

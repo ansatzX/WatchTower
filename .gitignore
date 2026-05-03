@@ -4,7 +4,8 @@ build/
 *.a
 *.so
 watchtower
-
+external/
+compile_commands.json
 # Configuration (contains secrets)
 config/config.toml
 
@@ -18,4 +19,11 @@ config/config.toml
 # OS files
 .DS_Store
 Thumbs.db
-*.md
+
+# Local/private runtime data
+kb/
+*.jsonl
+.claude/
+.codex
+__pycache__/
+docs/

@@ -88,6 +88,7 @@ static int verify_slurm_binary(const char* name) {
 
 char* slurm_squeue_json(const char* user, const char* partition,
                         const char* state, int limit) {
+    (void)limit;
     if (!validate_slurm_id(user) || !validate_slurm_id(partition) ||
         !validate_slurm_id(state))
         return strdup_safe("{\"error\":\"invalid parameter\"}");
@@ -146,6 +147,7 @@ char* slurm_sinfo_json(const char* partition, const char* nodes) {
 
 char* slurm_sacct_json(const char* jobid, const char* user,
                        const char* starttime, const char* endtime, int limit) {
+    (void)limit;
     if (!validate_slurm_id(jobid) || !validate_slurm_id(user) ||
         !validate_slurm_id(starttime) || !validate_slurm_id(endtime))
         return strdup_safe("{\"error\":\"invalid parameter\"}");
